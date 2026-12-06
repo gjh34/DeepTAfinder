@@ -6,8 +6,8 @@ import torch
 from torch.cuda.amp import autocast, GradScaler
 from sklearn.metrics import accuracy_score, matthews_corrcoef, f1_score, recall_score, precision_score, roc_curve, roc_auc_score, precision_recall_curve, confusion_matrix, average_precision_score
 
-from DeepTAfinder.utils import metrics
-from DeepTAfinder.losses import contrastive_loss
+from TAfinder2_esm.utils import metrics
+from TAfinder2_esm.losses import contrastive_loss
 
 def set_seed(seed):
 

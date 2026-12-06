@@ -9,31 +9,84 @@ def parse_args():
     parser = ArgumentParser(description = "Plot metrics for fine-tuning results")
     parser.add_argument("-d", "--dir", type = str, required = True, help = "output directory")    
     parser.add_argument("-s", "--suffix", type = str, required = True, help = "suffix for output files")
+    parser.add_argument("-c", "--nocrossvalidation", action = "store_true", required = False, default = False, help = "Results are not from cross validation, default False")
     parser.add_argument("-f", "--foldnum", type = int, required = False, default = 5, help = "The number of folds in cross validation")
     parser.add_argument("-p", "--patience", type = int, required = False, help = "Patience for early stopping")
     parser.add_argument("-l", "--logdir", type = str, required = True, help = "Path to the logging directory")
     return parser.parse_args()
 
 
-def get_eval_result(file, kfold, patience):
+def get_eval_result(cv, file, kfold, patience):
     eval_result = {}
     test_result = {}
 
-    for i in range(1, kfold+1):
-        eval_result_file = file.format(i)
+    if not cv:
+        for i in range(1, kfold+1):
+            eval_result_file = file.format(i)
+            with open(eval_result_file, 'r') as f:
+                lines = f.readlines()
+                try:
+                    last_epoch = int(re.search("Early stopping at Epoch (\d+)", lines[-2]).group(1))
+                    best_epoch = last_epoch - patience
+                    eval_result_line = lines[best_epoch * 3 - 1]
+                except AttributeError:
+                    eval_result_line = lines[-2]
+                test_result_line = lines[-1]
+                
+                # Get validation results
+                if re.search('Train Loss', eval_result_line):
+                    continue
+                eval_result_line = eval_result_line.replace('%', '')
+                eval_result_line = eval_result_line.split("INFO:")[1]            
+                results = eval_result_line.split('|')
+                for metric in results:
+                    metric = metric.strip()
+                    metric = metric.split(' ')
+                    metric[0] = metric[0].strip(':')
+                    if not metric[0] in eval_result.keys():
+                        eval_result[metric[0]] = []
+
+                    if not metric[0] in ['fpr', 'tpr', 'precision_array', 'recall_array']:
+                        eval_result[metric[0]].append(float(metric[1]))
+                    else:
+                        array_value = metric[1:]
+                        array = [float(i) for i in array_value]
+                        eval_result[metric[0]].append(array)
+
+                # Get test results
+                test_result_line = test_result_line.replace('%', '')
+                test_result_line = test_result_line.split("INFO:")[1]
+                results = test_result_line.split('|')
+                for metric in results:
+                    metric = metric.strip()
+                    metric = metric.split(' ')
+                    metric[0] = metric[0].strip(':')
+                    if not metric[0] in test_result.keys():
+                        test_result[metric[0]] = []
+
+                    if not metric[0] in ['fpr', 'tpr', 'precision_array', 'recall_array']:
+                        test_result[metric[0]].append(float(metric[1]))
+                    else:
+                        array_value = metric[1:]
+                        array = [float(i) for i in array_value]
+                        test_result[metric[0]].append(array)
+        
+        return([eval_result, test_result])
+
+    else:
+        eval_result_file = file
         with open(eval_result_file, 'r') as f:
             lines = f.readlines()
-            try:
-                last_epoch = int(re.search("Early stopping at Epoch (\d+)", lines[-2]).group(1))
-                best_epoch = last_epoch - patience
-                eval_result_line = lines[best_epoch * 3 - 1]
-            except AttributeError:
-                eval_result_line = lines[-2]
-            test_result_line = lines[-1]
-            
-            # Get validation results
-            if re.search('Train Loss', eval_result_line):
-                continue
+            if len(lines) == 1:
+                eval_result_line = lines[0]
+            else:
+                try:
+                    last_epoch = int(re.search("Early stopping at Epoch (\d+)", lines[-1]).group(1))
+                    best_epoch = last_epoch - patience
+                    eval_result_line = lines[best_epoch * 3 - 1]
+                except AttributeError:
+                    eval_result_line = lines[-1]
+
             eval_result_line = eval_result_line.replace('%', '')
             eval_result_line = eval_result_line.split("INFO:")[1]            
             results = eval_result_line.split('|')
@@ -51,51 +104,56 @@ def get_eval_result(file, kfold, patience):
                     array = [float(i) for i in array_value]
                     eval_result[metric[0]].append(array)
 
-            # Get test results
-            test_result_line = test_result_line.replace('%', '')
-            test_result_line = test_result_line.split("INFO:")[1]
-            results = test_result_line.split('|')
-            for metric in results:
-                metric = metric.strip()
-                metric = metric.split(' ')
-                metric[0] = metric[0].strip(':')
-                if not metric[0] in test_result.keys():
-                    test_result[metric[0]] = []
-
-                if not metric[0] in ['fpr', 'tpr', 'precision_array', 'recall_array']:
-                    test_result[metric[0]].append(float(metric[1]))
-                else:
-                    array_value = metric[1:]
-                    array = [float(i) for i in array_value]
-                    test_result[metric[0]].append(array)
-    
-    return([eval_result, test_result])
+        return(eval_result)
 
 
-def average_roc_curve_data(eval_result, kfold):
+def average_roc_curve_data(cv, eval_result, kfold):
     tprs = []
     base_fpr = np.linspace(0, 1, 101)
             
-    for i in range(0, kfold):
-        fpr = eval_result['fpr'][i]
-        tpr = eval_result['tpr'][i]
+    if not cv:
+        for i in range(0, kfold):
+            fpr = eval_result['fpr'][i]
+            tpr = eval_result['tpr'][i]
+            tpr = np.interp(base_fpr, fpr, tpr)
+            tpr[0] = 0.0
+            tprs.append(tpr)
+
+        mean_tpr = np.mean(tprs, axis=0)
+        std = np.std(tprs, axis=0)
+    else:        
+        fpr = eval_result['fpr'][0]
+        tpr = eval_result['tpr'][0]
         tpr = np.interp(base_fpr, fpr, tpr)
         tpr[0] = 0.0
         tprs.append(tpr)
-
-    mean_tpr = np.mean(tprs, axis=0)
-    std = np.std(tprs, axis=0)
+        mean_tpr = tpr
+        std = 0
 
     return([base_fpr, mean_tpr, std])
 
 
-def average_precision_recall_data(eval_result, kfold):
+def average_precision_recall_data(cv, eval_result, kfold):
     precisions = []
     base_recall = np.linspace(0, 1, 101)
 
-    for i in range(0, kfold):
-        recall = eval_result['recall_array'][i]
-        precision = eval_result['precision_array'][i]
+    if not cv:
+        for i in range(0, kfold):
+            recall = eval_result['recall_array'][i]
+            precision = eval_result['precision_array'][i]
+            # Reverse the recall_array and precision_array, so the X is in increasing order
+            recall.reverse()
+            precision.reverse()
+            precision = np.interp(base_recall, recall, precision)
+            precision[0] = 1.0
+            precision = precision
+            precisions.append(precision)
+
+        mean_precision = np.mean(precisions, axis=0)
+        std = np.std(precisions, axis=0)
+    else:
+        recall = eval_result['recall_array'][0]
+        precision = eval_result['precision_array'][0]
         # Reverse the recall_array and precision_array, so the X is in increasing order
         recall.reverse()
         precision.reverse()
@@ -103,14 +161,13 @@ def average_precision_recall_data(eval_result, kfold):
         precision[0] = 1.0
         precision = precision
         precisions.append(precision)
-
-    mean_precision = np.mean(precisions, axis=0)
-    std = np.std(precisions, axis=0)
+        mean_precision = precision
+        std = 0
 
     return([base_recall, mean_precision, std])
 
 
-def plot_roc_curve(fpr, tpr, tpr_std, roc_auc, auc_std, output):
+def plot_roc_curve(cv, fpr, tpr, tpr_std, roc_auc, auc_std, output):
     tprs_upper = np.minimum(tpr + tpr_std, 1)
     tprs_lower = tpr - tpr_std
 
@@ -136,7 +193,7 @@ def plot_roc_curve(fpr, tpr, tpr_std, roc_auc, auc_std, output):
     plt.savefig(output, dpi = 600, format = 'png')
 
 
-def plot_precision_recall_curve(recall_array, precision_array, precision_std, average_precision, auprc_std, output):   
+def plot_precision_recall_curve(cv, recall_array, precision_array, precision_std, average_precision, auprc_std, output):   
     precisions_upper = np.minimum(precision_array + precision_std, 1)
     precisions_lower = precision_array - precision_std
     
@@ -344,13 +401,17 @@ def plot_metrics_during_training(metrics_during_training, output):
 def main():
     args = parse_args()
 
+    cv = args.nocrossvalidation
     kfold = args.foldnum
     output_dir = args.dir
     suffix = args.suffix
     patience = args.patience
     log_dir = args.logdir
     # Extract results and plot metrics
-    eval_result, test_result = get_eval_result(os.path.join(log_dir, 'fold_{}/training.log'), kfold, args.patience)
+    if not cv:
+        eval_result, test_result = get_eval_result(cv, os.path.join(log_dir, 'fold_{}/training.log'), kfold, args.patience)
+    else:
+        eval_result = get_eval_result(cv, os.path.join(log_dir, 'training.log'), kfold, args.patience)
     best_fold = np.argmax(eval_result['F1'])
     best_fold_test = np.argmax(test_result['F1'])
 
@@ -452,16 +513,16 @@ def main():
         ))
         
     # ROC curve
-    fpr, tpr, tpr_std = average_roc_curve_data(eval_result, kfold)
+    fpr, tpr, tpr_std = average_roc_curve_data(cv, eval_result, kfold)
     roc_curve_output = output_dir + "/ROC_curve_{" + suffix + "}.png"
-    #plot_roc_curve(fpr, tpr, tpr_std, eval_result['AUC'][best_fold], roc_curve_output)
-    plot_roc_curve(fpr, tpr, tpr_std, np.mean(eval_result['AUC']), np.std(eval_result['AUC']), roc_curve_output)
+    #plot_roc_curve(cv, fpr, tpr, tpr_std, eval_result['AUC'][best_fold], roc_curve_output)
+    plot_roc_curve(cv, fpr, tpr, tpr_std, np.mean(eval_result['AUC']), np.std(eval_result['AUC']), roc_curve_output)
     
     # Precision-recall curve
-    recall, precision, precision_std = average_precision_recall_data(eval_result, kfold)
+    recall, precision, precision_std = average_precision_recall_data(cv, eval_result, kfold)
     precision_recall_curve_output = output_dir + "/precision_recall_curve_{" + suffix + "}.png"
-    #plot_precision_recall_curve(recall, precision, precision_std, eval_result['average_precision'][best_fold], precision_recall_curve_output)
-    plot_precision_recall_curve(recall, precision, precision_std, np.mean(eval_result['average_precision']), np.std(eval_result['average_precision']), precision_recall_curve_output)
+    #plot_precision_recall_curve(cv, recall, precision, precision_std, eval_result['average_precision'][best_fold], precision_recall_curve_output)
+    plot_precision_recall_curve(cv, recall, precision, precision_std, np.mean(eval_result['average_precision']), np.std(eval_result['average_precision']), precision_recall_curve_output)
 
 
 if __name__ == '__main__':

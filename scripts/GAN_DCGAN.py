@@ -368,7 +368,7 @@ def adaptive_weight_div_loss(diversity_score, target_range=(0.2, 0.4)):
 # 训练设置
 def train_gan(real_data, toxin_lengths, antitoxin_lengths, output_dir, 
              seed=42, epochs=100, batch_size=32, lr=2e-4, beta1=0.0, beta2=0.9,
-             early_stop_patience=20, eval_interval=10, cond_coef=0.2, div_coef=0.2):
+             early_stop_patience=20, eval_interval=10, cond_coef=0.2, div_coef=0.2, resume_from=None):
 
     set_seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -386,14 +386,32 @@ def train_gan(real_data, toxin_lengths, antitoxin_lengths, output_dir,
             nn.init.normal_(m.weight.data, 1.0, 0.02)
             nn.init.constant_(m.bias.data, 0)
 
-    netG.apply(weights_init)
-    netD.apply(weights_init)
+    start_epoch = 0
+    if resume_from:
+        print(f"Resuming from checkpoint: {resume_from}")
+        checkpoint = torch.load(resume_from, map_location=device)
+        netG.load_state_dict(checkpoint['generator'])
+        netD.load_state_dict(checkpoint['discriminator'])
+        optG.load_state_dict(checkpoint['optimizerG'])
+        optD.load_state_dict(checkpoint['optimizerD'])
+        start_epoch = checkpoint['epoch']
+        history = checkpoint['history']
+        
+        print(f"Resumed at epoch {start_epoch}, will train until epoch {epochs}")
+    else:
+        history = {
+            'd_loss': [], 'g_loss': [], 
+            'wasserstein_dist': [],
+            'mmd': [], 'diversity': [], 'c2st': []
+        }
+        netG.apply(weights_init)
+        netD.apply(weights_init)
 
-    # 优化器
-    optG = torch.optim.Adam(netG.parameters(), lr=lr, betas=(beta1, beta2))
-    optD = torch.optim.Adam(netD.parameters(), lr=lr * 2, betas=(beta1, beta2))
-    #schedulerG = torch.optim.lr_scheduler.CosineAnnealingLR(optG, T_max=epochs)
-    #schedulerD = torch.optim.lr_scheduler.CosineAnnealingLR(optD, T_max=epochs)
+        # 优化器
+        optG = torch.optim.Adam(netG.parameters(), lr=lr, betas=(beta1, beta2))
+        optD = torch.optim.Adam(netD.parameters(), lr=lr * 2, betas=(beta1, beta2))
+        #schedulerG = torch.optim.lr_scheduler.CosineAnnealingLR(optG, T_max=epochs)
+        #schedulerD = torch.optim.lr_scheduler.CosineAnnealingLR(optD, T_max=epochs)
 
     # 保存原始长度分布
     toxin_kde = KernelDensity(kernel='gaussian').fit(np.array(toxin_lengths).reshape(-1,1))
@@ -430,13 +448,8 @@ def train_gan(real_data, toxin_lengths, antitoxin_lengths, output_dir,
     wasserstein_dist_threshold = 2.0
     diversity_threshold = 0.3
     no_improve_epochs = 0
-    history = {
-        'd_loss': [], 'g_loss': [], 
-        'wasserstein_dist': [],
-        'mmd': [], 'diversity': [], 'c2st': []
-    }
 
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, epochs):
         torch.cuda.empty_cache()
 
         netG.train()
@@ -572,7 +585,10 @@ def train_gan(real_data, toxin_lengths, antitoxin_lengths, output_dir,
                         'epoch': epoch + 1,
                         'mmd': mmd,
                         'c2st_acc': c2st_acc,
-                        'diversity': diversity
+                        'diversity': diversity,
+                        'optimizerG': optG.state_dict(),
+                        'optimizerD': optD.state_dict(),
+                        'history': history
                     }, model_path)
                 else:
                     no_improve_epochs += eval_interval
@@ -592,7 +608,10 @@ def train_gan(real_data, toxin_lengths, antitoxin_lengths, output_dir,
                         'epoch': epoch + 1,
                         'mmd': mmd,
                         'c2st_acc': c2st_acc,
-                        'diversity': diversity
+                        'diversity': diversity,
+                        'optimizerG': optG.state_dict(),
+                        'optimizerD': optD.state_dict(),
+                        'history': history
                     }, model_path)
                     
                 # 清理变量和缓存
@@ -688,6 +707,9 @@ def parse_args():
                        help='Path to training data numpy file (train mode only)')
     parser.add_argument('--output_dir', type=str,
                        help='Output directory for models/samples')
+    parser.add_argument('--resume', type=str, default=None,
+                    help='Path to checkpoint to resume training from')
+
     
     # 生成参数
     parser.add_argument('--model_path', type=str,
@@ -734,7 +756,8 @@ def main():
             lr=args.learning_rate,
             batch_size=args.batch_size,
             early_stop_patience=args.early_stop,
-            eval_interval=args.eval_interval      
+            eval_interval=args.eval_interval ,
+            resume_from=args.resume     
         )
 
         # 保存训练历史

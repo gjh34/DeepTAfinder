@@ -15,12 +15,14 @@ from tensorboardX import SummaryWriter
 
 from warmup_scheduler import GradualWarmupScheduler
 
-from DeepTAfinder.model import ESM2Model, ESM2ModelFinetuneNotShareParams, ESM2XGBoostClassifier
-from DeepTAfinder.dataset import TASequenceDataSet, Alphabet
-from DeepTAfinder.utils import label2index, viz_conf_matrix
-from DeepTAfinder.trainer import train, test, set_seed, EarlyStopping
-from DeepTAfinder.plot_embedding import plot_embedding, get_embedding
-from DeepTAfinder.losses import BCEFocalLoss
+from TAfinder2_esm.model import TATransformer, ESM2Model, ESM2ModelSimple, ESM2ModelSingle, ESM2ModelSingleSimple, ESM2ModelFinetuneNotShareParams, ESM2XGBoostClassifier
+from TAfinder2_esm.dataset import TASequenceDataSet, Alphabet
+from TAfinder2_esm.utils import label2index, viz_conf_matrix
+from TAfinder2_esm.trainer import train, test, train_single, test_single, set_seed, EarlyStopping
+from TAfinder2_esm.plot_embedding import plot_embedding, get_embedding, get_embedding_single
+from TAfinder2_esm.losses import BCEFocalLoss
+
+#os.environ['CUDA_VISIBLE_DEVICES'] = '1' # 使用第二个GPU
 
 def main(args):
 
@@ -46,8 +48,15 @@ def main(args):
     # Configure model
     if args.model == "esm2model":
         model = ESM2Model(1280, repr_layer=args.repr_layers, num_layers=args.num_layers, hid_dim=args.hid_dim, dropout_rate=args.dropout_rate, num_classes=1, return_attn=args.return_attn)
+    elif args.model == "TAtransformer":
+        model = TATransformer(1280, repr_layer=args.repr_layers, hid_dim=args.hid_dim, num_layers=args.num_layers,
+                            heads=args.num_heads, dropout_rate=args.dropout_rate, num_classes=1)
     elif args.model == "esm2model_simple":
         model = ESM2ModelSimple(1280, repr_layer=args.repr_layers, num_layers=args.num_layers, hid_dim=args.hid_dim, dropout_rate=args.dropout_rate, num_classes=1)
+    elif args.model == "esm2model_single":
+        model = ESM2ModelSingle(1280, repr_layer=args.repr_layers, num_layers=args.num_layers, hid_dim=args.hid_dim, dropout_rate=args.dropout_rate, num_classes=1)
+    elif args.model == "esm2model_single_simple":
+        model = ESM2ModelSingleSimple(1280, repr_layer=args.repr_layers, num_layers=args.num_layers, hid_dim=args.hid_dim, dropout_rate=args.dropout_rate, num_classes=1)
     elif args.model == "esm2model_finetune_notshareparams":
         model = ESM2ModelFinetuneNotShareParams(1280, repr_layer=args.repr_layers, num_layers=args.num_layers, hid_dim=args.hid_dim, dropout_rate=args.dropout_rate, num_classes=1)
     elif args.model == "esm2model_XGBoost":
@@ -59,7 +68,10 @@ def main(args):
         model.to(device)
 
     # Configure datasets and dataloaders
-    alphabet = Alphabet.from_architecture("roberta_large")
+    if args.model in ("esm2model_single", "esm2model_single_simple"):
+        alphabet = Alphabet.from_architecture("roberta_large_single")
+    else:
+        alphabet = Alphabet.from_architecture("roberta_large")
     if args.mode == 'train':
         train_dataset = TASequenceDataSet(file_path=os.path.join(args.data_dir, 'train.tsv'), seed=args.seed, batch_size=batch_size, shuffle=False, stratified=args.stratified, stratified_TA_non_TA=args.stratified_TA_non_TA)
         valid_dataset = TASequenceDataSet(file_path=os.path.join(args.data_dir, 'dev.tsv'), seed=args.seed, batch_size=batch_size, shuffle=False, stratified=args.stratified)
@@ -86,7 +98,7 @@ def main(args):
     #criterion = SupConLoss()
     
     if args.mode == 'train':
-        if args.model == "esm2model":
+        if args.model == "esm2model" or args.model == "TAtransformer":
             optimizer_settings = [{
                 'params':  filter(lambda p: p.requires_grad, model.pretrained_model.parameters()), 'lr': args.enc_lr
             }, {
@@ -144,7 +156,10 @@ def main(args):
         model.keep_seq_len = args.keep_seq_len
         model.to(device)
 
-        embeddings = get_embedding(model, pos_loader, device)
+        if args.model in ('esm2model_single', 'esm2model_single_simple'):
+            embeddings = get_embedding_single(model, pos_loader, device)
+        else:
+            embeddings = get_embedding(model, pos_loader, device)
         
         if len(embeddings.shape) < 3:
             np.savetxt(args.embedding_file, embeddings)
@@ -158,7 +173,10 @@ def main(args):
         model.return_embedding = True
         model.keep_seq_len = args.keep_seq_len        
         
-        plot_embedding(model, test_loader, args.log_dir, device, args.data_dir, GAN=False, keep_seq_len=args.keep_seq_len)
+        if args.model == 'esm2model_single_simple':
+            plot_embedding(model, test_loader, args.log_dir, device, args.data_dir, GAN=False, single=True, keep_seq_len=args.keep_seq_len)
+        else:
+            plot_embedding(model, test_loader, args.log_dir, device, args.data_dir, GAN=False, keep_seq_len=args.keep_seq_len)
 
         sys.exit()
 
@@ -180,14 +198,18 @@ def main(args):
                 json.dump(test_results, file)
         else:
             # Parallel
-            # model = nn.DataParallel(model)
+            model = nn.DataParallel(model)
             
             for epoch in range(args.max_epochs):
                 torch.cuda.empty_cache()
                 start_time = time.time()
 
-                train_loss, train_acc = train(model, train_loader, criterion, optimizer, device, scl=args.scl, gan=args.gan, gan_batch_size=args.gan_batch_size, gan_data_path=args.gan_data_path)
-                valid_loss, valid_metrics = test(model, valid_loader, criterion, device)
+                if args.model == 'esm2model_single':
+                    train_loss, train_acc = train_single(model, train_loader, criterion, optimizer, device, scl=args.scl, gan=args.gan, gan_batch_size=args.gan_batch_size, gan_data_path=args.gan_data_path)
+                    valid_loss, valid_metrics = test_single(model, valid_loader, criterion, device)
+                else:
+                    train_loss, train_acc = train(model, train_loader, criterion, optimizer, device, scl=args.scl, gan=args.gan, gan_batch_size=args.gan_batch_size, gan_data_path=args.gan_data_path)
+                    valid_loss, valid_metrics = test(model, valid_loader, criterion, device)
 
                 scheduler.step()
                 if epoch < args.warm_epochs:                
@@ -237,7 +259,10 @@ def main(args):
             
             # Test using the best model
             model.load_state_dict(torch.load(os.path.join(log_dir, 'checkpoint.pt'))) # Load the best model
-            test_loss, test_metrics = test(model, test_loader, criterion, device)
+            if args.model == 'esm2model_single':
+                test_loss, test_metrics = test_single(model, test_loader, criterion, device)
+            else:
+                test_loss, test_metrics = test(model, test_loader, criterion, device)
             test_acc = float(test_metrics['Accuracy'])
             test_f1 = float(test_metrics['F1-score'])
             test_mcc = float(test_metrics['MCC'])
@@ -306,10 +331,13 @@ def main(args):
         model.load_state_dict(torch.load(os.path.join(args.model_dir, 'checkpoint.pt')))       
         model = nn.DataParallel(model) # Parallel
         #valid_best_loss, valid_best_metrics, valid_truth, valid_pred = test(model, valid_loader, criterion, device, True)
-        if args.save_attn:
-            test_truth, test_prob, test_pred, attn_dict = test(model, test_loader, criterion, device, predict=True, save_attn=args.save_attn)
+        if args.model == 'esm2model_single':
+            test_truth, test_prob, test_pred = test_single(model, test_loader, criterion, device, predict=True, save_attn=args.save_attn)
         else:
-            test_truth, test_prob, test_pred = test(model, test_loader, criterion, device, predict=True, save_attn=args.save_attn)
+            if args.save_attn:
+                test_truth, test_prob, test_pred, attn_dict = test(model, test_loader, criterion, device, predict=True, save_attn=args.save_attn)
+            else:
+                test_truth, test_prob, test_pred = test(model, test_loader, criterion, device, predict=True, save_attn=args.save_attn)
 
         output_test_file = os.path.join(log_dir, 'test_result.txt')
         with open(output_test_file, 'w') as f:
@@ -336,7 +364,7 @@ if __name__ == '__main__':
     parser = ArgumentParser(description="Train a TAfinder2 model for type II TA system prediction.")
     
     # Select Model
-    parser.add_argument('--model', choices=['esm2model', 'esm2model_simple', 'esm2model_finetune_notshareparams', 'esm2model_XGBoost'], type=str,
+    parser.add_argument('--model', choices=['esm2model', 'TAtransformer', 'esm2model_simple', 'esm2model_single', 'esm2model_single_simple', 'esm2model_finetune_notshareparams', 'esm2model_XGBoost'], type=str,
                         help="model types available for training. ")
     parser.add_argument('--model_dir', type=str,
                         help="model directory for test.")
@@ -355,7 +383,7 @@ if __name__ == '__main__':
     parser.add_argument('--warm_epochs', default=1, type=int,
                         help="The number of epochs under warm start. (default: 1)")
     parser.add_argument('--patience', default=5, type=int,
-                        help="The number of patience epochs/steps for early stopping. (default: 5)")
+                        help="The number of patience epochs/steps for early stopping. (default: 5")
     parser.add_argument('--lr_scheduler', default='exp', choices=['step', 'cosine', 'exp'], type=str,
                         help="learning rate scheduler. [step, cosine, exp]")
     parser.add_argument('--lr_decay_steps', default=10, type=int, 
@@ -370,8 +398,8 @@ if __name__ == '__main__':
                         help="Mode. ['train', 'test', 'predict']")
     parser.add_argument('--max_epochs', default=30, type=int,
                         help="Maximum number of epochs. (default: 30)")
-    parser.add_argument('--num_layers', default=0, type=int,
-                        help="The number of layers to be fine-tuned in pre-trained model. (default: 0)")
+    parser.add_argument('--num_layers', default=1, type=int,
+                        help="The number of layers to be fine-tuned in pre-trained model. (default: 1)")
     parser.add_argument('--repr_layers', default=33, type=int,
                         help="Layers indices from which to extract representations. (default: 33)")
     parser.add_argument('--data_dir', default='./data', type=str,
@@ -408,6 +436,8 @@ if __name__ == '__main__':
     # Model Hyperparameters
     parser.add_argument('--hid_dim', default=256, type=int,
                         help="hidden dimension in the model. (default: 256)")
+    parser.add_argument('--num_heads', default=4, type=int,
+                        help="The number of attention heads (default: 4)")
     parser.add_argument('--dropout_rate', default=0.4, type=float,
                         help="dropout rate (default: 0.4)")
 

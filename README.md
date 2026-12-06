@@ -11,7 +11,7 @@ We choose various model architecture with different pre-trained models and train
 | Pre-trained   Model |           Strategy           |       ACC       |                |       F1       |                |      AUPRC      |                |
 | :-----------------: | :---------------------------: | :-------------: | :-------------: | :-------------: | :-------------: | :-------------: | :-------------: |
 |                    |                              |      Valid      |      Test      |      Valid      |      Test      |      Valid      |      Test      |
-|          ESM-2          |           TA-specific module + GAN           |      **0.967**      |      **0.959**      |      **0.884**      |      **0.875**      |      **0.928**      |      **0.923**      |
+|          ESM-2          |           TA-specific module + GAN           |      **0.966**      |      **0.960**      |      **0.880**      |      **0.876**      |      **0.923**      |      **0.923**      |
 |      ESM-2      |        TA-specific module        |      0.963      |      0.942      |      0.863      |      0.811      |      0.911      |      0.903      |
 |       ESM-2       |        Fine-tuning        |      0.951      |      0.929      |      0.828      |      0.788      |      0.853      |      0.900      |
 |       ESM-2       |        XGBoost        |      0.949      |      0.941      |      0.792      |      0.794      |      0.885      |      0.903      |
@@ -87,6 +87,11 @@ WEIGHT_DECAY=1e-5
 DROPOUT_RATE=0.4
 GAN_BATCH_SIZE=4
 GAN_DATA_PATH=dataset/GAN/best_model_epoch17400.pth
+GAN_DATA_PATH_FOLD_1=dataset/GAN/best_model_epoch38100_fold_1.pth
+GAN_DATA_PATH_FOLD_2=dataset/GAN/best_model_epoch27400_fold_2.pth
+GAN_DATA_PATH_FOLD_3=dataset/GAN/best_model_epoch28500_fold_3.pth
+GAN_DATA_PATH_FOLD_4=dataset/GAN/best_model_epoch25800_fold_4.pth
+GAN_DATA_PATH_FOLD_5=dataset/GAN/best_model_epoch28100_fold_5.pth
 NUM_LAYERS=0
 SUFFIX=model-${MODEL}_clflr-${LR}_enclr-${ENC_LR}_bs-${BATCH_SIZE}_wd-${WEIGHT_DECAY}_epo-${MAX_EPOCHS}_dropout-${DROPOUT_RATE}_warm-${WARM_EPOCHS}_patience-${PATIENCE}_lrscheduler-${LR_SCHEDULER}_lrdecayrate-${LR_DECAY_RATE}_lrdecaystep-${LR_DECAY_STEPS}_layers_${NUM_LAYERS}
 LOG_DIR=log/$SUFFIX
@@ -99,6 +104,10 @@ for i in `seq 1 5`; do
     DATA_DIR=dataset/data/fold_${i}
     LOG_DIR_FOLD=$LOG_DIR/fold_${i}
     mkdir $LOG_DIR_FOLD
+    
+    var_name="GAN_DATA_PATH_FOLD_${i}"
+    GAN_DATA_PATH=${!var_name}
+    
     time python train.py --model $MODEL \
     --batch_size $BATCH_SIZE \
     --num_workers $NUM_WORKERS \
